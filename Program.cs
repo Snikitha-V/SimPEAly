@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Hosting;
 using Opc.Ua;
 using Opc.Ua.Client;
 using Opc.Ua.Configuration;
@@ -54,10 +55,16 @@ namespace SimPEAly
                     Cts.Cancel();
                 };
 
-                // Step 5: Start the server synchronously
+                // Step 5: Start the OPC UA server and Web host
                 _server.Start();
-                Console.WriteLine("\n✓ Server started successfully!");
-                Console.WriteLine($"✅ Listening on port: {_server.Port}");
+
+                Console.WriteLine("\n✓ OPC UA server started!");
+                Console.WriteLine($"✅ OPC UA Listening on port: {_server.Port}");
+
+                var webHost = SignalRServer.BuildWebHost(args);
+                var webCts = new CancellationTokenSource();
+                _ = webHost.RunAsync(webCts.Token);
+                Console.WriteLine("✅ Web host started on http://localhost:5000 (default) with SignalR and /api/logs");
                 Console.WriteLine("\nPress Ctrl+C to stop the server...\n");
 
                 // Step 6: Block until cancellation requested (Ctrl+C)

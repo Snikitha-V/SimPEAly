@@ -1,0 +1,24 @@
+import { NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import { parseAml } from "@/lib/aml-parser";
+
+export const runtime = "nodejs";
+
+export async function POST(req: NextRequest) {
+  const formData = await req.formData();
+  const file = formData.get("file");
+
+  if (!file || !(file instanceof Blob)) {
+    return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
+  }
+
+  const text = await file.text();
+
+  try {
+    // Use your AML parsing logic here
+    const parsedItems = parseAml(text);
+    return NextResponse.json(parsedItems);
+  } catch (err) {
+    return NextResponse.json({ error: "Failed to parse AML file" }, { status: 500 });
+  }
+}

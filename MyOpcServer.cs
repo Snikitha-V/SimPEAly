@@ -140,7 +140,7 @@ namespace SimPEAly
             return Task.CompletedTask;
         }
 
-        public void Stop()
+        public new void Stop()
         {
             StopAsync().GetAwaiter().GetResult();
         }

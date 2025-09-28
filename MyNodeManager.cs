@@ -1,221 +1,159 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
 using Opc.Ua;
 using Opc.Ua.Server;
 
 namespace SimPEAly
 {
-    public sealed class MyNodeManager : CustomNodeManager2
+    /// <summary>
+    /// Simplified NodeManager: only AML-derived variables (all legacy MTP constructs removed).
+    /// </summary>
+    public class MyNodeManager : CustomNodeManager2
     {
-        private readonly IReadOnlyList<AmlOpcUaItem> _items;
-        private readonly Dictionary<string, BaseDataVariableState> _variables;
-        private readonly Dictionary<string, AmlOpcUaItem> _metadata;
-        private readonly Dictionary<string, BaseDataVariableState> _moduleStateNodes;
-        private readonly MtpModel _model;
+        private readonly List<AmlOpcUaItem> _items;
+        private readonly Dictionary<string, BaseDataVariableState> _variables = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AmlOpcUaItem> _metadata = new(StringComparer.OrdinalIgnoreCase);
 
-        public MyNodeManager(
-            IServerInternal server,
-            ApplicationConfiguration config,
-            IReadOnlyList<AmlOpcUaItem> items,
-            MtpModel model)
+        public IReadOnlyDictionary<string, BaseDataVariableState> Variables => _variables;
+        public IReadOnlyDictionary<string, AmlOpcUaItem> Metadata => _metadata;
+
+        public MyNodeManager(IServerInternal server, ApplicationConfiguration config, List<AmlOpcUaItem> items)
             : base(server, config, new[] { "http://simpealy.local/UA/MTP/" })
         {
             _items = items ?? throw new ArgumentNullException(nameof(items));
-            _model = model ?? MtpModel.Empty;
-            _variables = new Dictionary<string, BaseDataVariableState>(StringComparer.OrdinalIgnoreCase);
-            _metadata = new Dictionary<string, AmlOpcUaItem>(StringComparer.OrdinalIgnoreCase);
-            _moduleStateNodes = new Dictionary<string, BaseDataVariableState>(StringComparer.OrdinalIgnoreCase);
         }
-
-        public IReadOnlyDictionary<string, BaseDataVariableState> Variables => _variables;
-
-        public IReadOnlyDictionary<string, AmlOpcUaItem> Metadata => _metadata;
-
-        public IReadOnlyDictionary<string, BaseDataVariableState> ModuleStateNodes => _moduleStateNodes;
-
-        public MtpModel MtpModel => _model;
-
-        public ISystemContext SystemContextRef => SystemContext;
 
         public override void CreateAddressSpace(IDictionary<NodeId, IList<IReference>> externalReferences)
         {
             lock (Lock)
             {
-                try
+                if (!externalReferences.TryGetValue(ObjectIds.ObjectsFolder, out IList<IReference>? refs))
                 {
-                    var objectsFolder = (FolderState)FindPredefinedNode(ObjectIds.ObjectsFolder, typeof(FolderState));
-                    if (objectsFolder == null)
-                    {
-                        throw new InvalidOperationException("Objects folder not found in the OPC UA server.");
-                    }
+                    refs = new List<IReference>();
+                    externalReferences[ObjectIds.ObjectsFolder] = refs;
+                }
 
-                    var mtpFolder = new FolderState(objectsFolder)
-                    {
-                        NodeId = new NodeId("MTPItems", NamespaceIndex),
-                        BrowseName = new QualifiedName("MTPItems", NamespaceIndex),
-                        DisplayName = new LocalizedText("en", "MTPItems"),
-                        TypeDefinitionId = ObjectTypeIds.FolderType
-                    };
+                var itemsFolder = new FolderState(null)
+                {
+                    NodeId = new NodeId("MTPItems", NamespaceIndex),
+                    BrowseName = new QualifiedName("MTPItems", NamespaceIndex),
+                    DisplayName = new LocalizedText("MTPItems"),
+                    TypeDefinitionId = ObjectTypeIds.FolderType,
+                    SymbolicName = "MTPItems"
+                };
 
-                    objectsFolder.AddChild(mtpFolder);
-                    AddPredefinedNode(SystemContext, mtpFolder);
+                refs.Add(new NodeStateReference(ReferenceTypes.Organizes, false, itemsFolder.NodeId));
+                itemsFolder.AddReference(ReferenceTypes.Organizes, true, ObjectIds.ObjectsFolder);
+                AddPredefinedNode(SystemContext, itemsFolder);
 
-                    var created = 0;
-                    foreach (var item in _items)
+                int created = 0;
+                foreach (var item in _items)
+                {
+                    try
                     {
-                        var variable = CreateVariable(mtpFolder, item);
+                        var variable = CreateVariable(item, itemsFolder);
+                        itemsFolder.AddChild(variable);
+                        AddPredefinedNode(SystemContext, variable);
                         _variables[item.Identifier] = variable;
-                        _metadata[item.Identifier] = item.Clone();
-
-                        if (_model.ModulesById.Values.Any(module => string.Equals(module.StateNodeId, item.Identifier, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            _moduleStateNodes[item.Identifier] = variable;
-                        }
-
+                        _metadata[item.Identifier] = item;
                         created++;
                     }
-
-                    Console.WriteLine($"✅ OPC UA address space initialized with {created} nodes");
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"⚠️ Failed to create node '{item?.Identifier ?? "?"}': {ex.Message}");
+                    }
                 }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"❌ Failed to create address space: {ex.Message}");
-                    throw;
-                }
+                Console.WriteLine($"✅ AddressSpace ready. Nodes created: {created}");
             }
         }
 
-        public bool TryWriteNodeValue(string identifier, object? value)
+        private BaseDataVariableState CreateVariable(AmlOpcUaItem item, NodeState parent)
         {
-            if (!_variables.TryGetValue(identifier, out var variable))
-            {
-                return false;
-            }
-
-            ApplyValue(variable, value);
-            if (_metadata.TryGetValue(identifier, out var metadata))
-            {
-                metadata.SetValue(FormatValue(value));
-            }
-
-            return true;
-        }
-
-        private BaseDataVariableState CreateVariable(NodeState parent, AmlOpcUaItem item)
-        {
-            var node = new BaseDataVariableState(parent)
+            var writable = item.HasWriteAccess();
+            var variable = new BaseDataVariableState(parent)
             {
                 NodeId = new NodeId(item.Identifier, NamespaceIndex),
-                BrowseName = new QualifiedName(item.Name ?? item.Identifier, NamespaceIndex),
-                DisplayName = new LocalizedText("en", item.Name ?? item.Identifier),
-                Description = new LocalizedText("en", item.Description ?? string.Empty),
+                BrowseName = new QualifiedName(item.Name, NamespaceIndex),
+                DisplayName = item.Name,
+                TypeDefinitionId = VariableTypeIds.BaseDataVariableType,
                 DataType = MapDataType(item.DataType),
                 ValueRank = ValueRanks.Scalar,
-                AccessLevel = item.HasWriteAccess() ? AccessLevels.CurrentReadOrWrite : AccessLevels.CurrentRead,
-                UserAccessLevel = item.HasWriteAccess() ? AccessLevels.CurrentReadOrWrite : AccessLevels.CurrentRead,
-                Historizing = false
+                Value = item.Value,
+                AccessLevel = writable ? AccessLevels.CurrentReadOrWrite : AccessLevels.CurrentRead,
+                UserAccessLevel = writable ? AccessLevels.CurrentReadOrWrite : AccessLevels.CurrentRead,
+                StatusCode = Opc.Ua.StatusCodes.Good,
+                Timestamp = DateTime.UtcNow
             };
 
-            node.Value = ConvertInitialValue(item);
-            node.StatusCode = StatusCodes.Good;
-            node.Timestamp = DateTime.UtcNow;
-
-            if (item.HasWriteAccess())
+            if (writable)
             {
-                node.OnWriteValue = OnWriteValue;
+                variable.OnWriteValue = OnWriteValue;
             }
 
-            parent.AddChild(node);
-            AddPredefinedNode(SystemContext, node);
-            return node;
+            return variable;
         }
 
-        private ServiceResult OnWriteValue(
-            ISystemContext context,
-            NodeState node,
-            NumericRange indexRange,
-            QualifiedName dataEncoding,
-            ref object value,
-            ref StatusCode statusCode,
-            ref DateTime timestamp)
+        private ServiceResult OnWriteValue(ISystemContext ctx, NodeState node, NumericRange range, QualifiedName enc, ref object value, ref StatusCode status, ref DateTime timestamp)
         {
             if (node is not BaseDataVariableState variable)
-            {
-                return ServiceResult.Create(StatusCodes.BadNotWritable, "Node is not writable");
-            }
+                return ServiceResult.Create(Opc.Ua.StatusCodes.BadNotWritable, "Node is not writable");
 
-            ApplyValue(variable, value);
-
-            var identifier = variable.NodeId.Identifier?.ToString();
-            if (!string.IsNullOrWhiteSpace(identifier) && _metadata.TryGetValue(identifier, out var metadata))
-            {
-                metadata.SetValue(FormatValue(value));
-            }
-
-            Console.WriteLine($"✏️ Client write: {variable.DisplayName.Text} = {FormatValue(value)}");
+            variable.Value = value;
+            variable.Timestamp = DateTime.UtcNow;
+            variable.ClearChangeMasks(SystemContext, false);
+            Console.WriteLine($"✏️ Write: {variable.DisplayName} = {value}");
             return ServiceResult.Good;
         }
 
-        private void ApplyValue(BaseDataVariableState variable, object? value)
+        public bool UpdateNodeValue(string identifier, object newValue)
         {
-            variable.Value = value;
-            variable.StatusCode = StatusCodes.Good;
-            variable.Timestamp = DateTime.UtcNow;
-            variable.ClearChangeMasks(SystemContext, false);
-        }
-
-        private object? ConvertInitialValue(AmlOpcUaItem item)
-        {
-            if (string.IsNullOrWhiteSpace(item.Value))
+            if (_variables.TryGetValue(identifier, out var variable))
             {
-                return item.DataType?.Equals("boolean", StringComparison.OrdinalIgnoreCase) == true ? false : item.Value;
+                variable.Value = newValue;
+                variable.Timestamp = DateTime.UtcNow;
+                variable.ClearChangeMasks(SystemContext, false);
+                return true;
             }
-
-            var type = item.DataType?.ToLowerInvariant() ?? "string";
-            var text = item.Value;
-
-            return type switch
-            {
-                "bool" or "boolean" => bool.TryParse(text, out var b) ? b : text == "1",
-                "byte" => byte.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var byteValue) ? byteValue : 0,
-                "int" or "int32" or "integer" => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue) ? intValue : 0,
-                "long" or "int64" => long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue) ? longValue : 0L,
-                "double" or "float" or "real" => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) ? doubleValue : 0.0,
-                "datetime" => DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dateValue) ? dateValue : DateTime.UtcNow,
-                _ => text
-            };
+            return false;
         }
 
-        private NodeId MapDataType(string? amlType)
+        public void UpdateMetadata(AmlOpcUaItem item)
         {
-            var type = amlType?.Trim().ToLowerInvariant();
-            return type switch
+            if (!string.IsNullOrWhiteSpace(item?.Identifier))
             {
-                "bool" or "boolean" => DataTypeIds.Boolean,
-                "byte" => DataTypeIds.Byte,
-                "sbyte" => DataTypeIds.SByte,
-                "int" or "int32" or "integer" => DataTypeIds.Int32,
-                "uint" or "uint32" => DataTypeIds.UInt32,
-                "long" or "int64" => DataTypeIds.Int64,
-                "ulong" or "uint64" => DataTypeIds.UInt64,
-                "float" => DataTypeIds.Float,
-                "double" or "real" => DataTypeIds.Double,
-                "datetime" => DataTypeIds.DateTime,
-                _ => DataTypeIds.String
-            };
+                _metadata[item.Identifier] = item;
+            }
         }
 
-        private static string FormatValue(object? value)
+        private static NodeId MapDataType(string amlType) => amlType?.ToLowerInvariant() switch
         {
-            return value switch
+            "int" or "int32" or "integer" => DataTypeIds.Int32,
+            "double" or "float" or "real" => DataTypeIds.Double,
+            "bool" or "boolean" => DataTypeIds.Boolean,
+            "datetime" => DataTypeIds.DateTime,
+            _ => DataTypeIds.String
+        };
+
+        public List<object> GetAddressSpaceJson()
+        {
+            var list = new List<object>();
+            foreach (var (id, variable) in _variables)
             {
-                null => string.Empty,
-                DateTime dateTime => dateTime.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
-                IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-                _ => value.ToString() ?? string.Empty
-            };
+                _metadata.TryGetValue(id, out var meta);
+                var access = variable.UserAccessLevel == AccessLevels.CurrentReadOrWrite ? "ReadWrite" : "Read";
+                list.Add(new
+                {
+                    nodeId = variable.NodeId?.ToString() ?? id,
+                    identifier = id,
+                    displayName = variable.DisplayName?.Text ?? id,
+                    nodeClass = variable.NodeClass.ToString(),
+                    dataType = meta?.DataType ?? variable.DataType?.Identifier?.ToString(),
+                    namespaceUri = meta?.Namespace ?? string.Empty,
+                    value = variable.Value,
+                    accessLevel = access
+                });
+            }
+            return list;
         }
     }
 }

@@ -2,6 +2,7 @@
 
 import type React from "react"
 import { useState, useEffect, useCallback, useMemo } from "react"
+import { HubConnectionBuilder, HubConnection, LogLevel } from "@microsoft/signalr"
 import {
   ChevronRight,
   ChevronDown,
@@ -50,6 +51,10 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
   const [editValue, setEditValue] = useState<string>("")
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [isSaving, setIsSaving] = useState<string | null>(null)
+  const [connection, setConnection] = useState<HubConnection | null>(null)
+  const [connectionStatus, setConnectionStatus] = useState<"connecting" | "connected" | "reconnecting" | "disconnected">("connecting")
+  const [lastUpdateTs, setLastUpdateTs] = useState<Date | null>(null)
 
   const namespaceId = useCallback((ns?: string) => `namespace:${(ns?.trim() && ns.trim().length > 0 ? ns.trim() : "Default")}`, [])
 
@@ -174,7 +179,7 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
   }, [])
 
   const fetchNodes = useCallback(async () => {
-    if (!serverRunning) return
+    // Fetch regardless of serverRunning so AML parsed items always appear
     setIsLoading(true)
     try {
       const response = await fetch(`${apiBaseUrl}/api/opcua/nodes`)
@@ -221,24 +226,83 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
     } finally {
       setIsLoading(false)
     }
-  }, [apiBaseUrl, namespaceId, normalizeAccessLevel, serverRunning, toDisplayName])
+  }, [apiBaseUrl, namespaceId, normalizeAccessLevel, toDisplayName])
 
   useEffect(() => {
-    if (!serverRunning) {
-      setRawNodes([])
-      setExpandedNodes(new Set())
-      setSelectedNodeId(null)
-      setEditingNodeId(null)
-      return
+    fetchNodes()
+    // Short polling as a safety net before SignalR connects or if it drops
+    let pollInterval: any = setInterval(() => fetchNodes(), 15000)
+
+    let active = true
+    const establishConnection = async () => {
+      try {
+        setConnectionStatus("connecting")
+        const hub = new HubConnectionBuilder()
+          .withUrl(`${apiBaseUrl}/simulationHub`)
+          .withAutomaticReconnect()
+          .configureLogging(LogLevel.Warning)
+          .build()
+
+        hub.onreconnecting(() => setConnectionStatus("reconnecting"))
+        hub.onreconnected(() => setConnectionStatus("connected"))
+        hub.onclose(() => {
+          setConnectionStatus("disconnected")
+          // Ensure polling resumes more aggressively when disconnected
+          if (!pollInterval) pollInterval = setInterval(() => fetchNodes(), 15000)
+        })
+
+        hub.on("ReceiveUpdate", (update: any) => {
+          // Expected shape: { nodeId?, identifier?, value, timestamp? }
+          if (!update) return
+            
+          const { nodeId, identifier, value } = update
+          // Attempt to find a matching nodeId or identifier
+          setRawNodes(prev => {
+            let found = false
+            const next = prev.map(n => {
+              if (n.nodeId === nodeId || (identifier && n.identifier === identifier)) {
+                found = true
+                return { ...n, value }
+              }
+              return n
+            })
+            if (!found) {
+              // Unknown node -> refresh full list once (non-blocking)
+              fetchNodes()
+            }
+            return next
+          })
+          setLastUpdateTs(new Date())
+        })
+
+        await hub.start()
+        if (!active) return
+        setConnection(hub)
+        setConnectionStatus("connected")
+        // Subscribe to all updates (backend supports SubscribeAll)
+        try { await hub.invoke("SubscribeAll") } catch { /* ignore if method absent */ }
+        // Once real-time established, relax polling to reduce load
+        if (pollInterval) {
+          clearInterval(pollInterval)
+          pollInterval = setInterval(() => fetchNodes(), 60000)
+        }
+      } catch (err) {
+        console.warn("SignalR connection failed; will rely on polling", err)
+        setConnectionStatus("disconnected")
+      }
     }
 
-    fetchNodes()
-    const interval = setInterval(() => {
-      fetchNodes()
-    }, 5000)
+    establishConnection()
 
-    return () => clearInterval(interval)
-  }, [fetchNodes, serverRunning])
+    return () => {
+      active = false
+      if (pollInterval) clearInterval(pollInterval)
+      if (connection) {
+        connection.stop().catch(() => {})
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchNodes, apiBaseUrl])
 
   const toggleNode = (nodeId: string) => {
     setExpandedNodes((prev) => {
@@ -261,19 +325,6 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
     setEditValue(currentValue != null ? String(currentValue) : "")
   }
 
-  const saveEdit = () => {
-    if (editingNodeId) {
-      updateLocalNodeValue(editingNodeId, editValue)
-      setEditingNodeId(null)
-      setEditValue("")
-    }
-  }
-
-  const cancelEdit = () => {
-    setEditingNodeId(null)
-    setEditValue("")
-  }
-
   const updateLocalNodeValue = useCallback(
     (nodeId: string, newValue: string) => {
       setRawNodes((prev) =>
@@ -289,6 +340,51 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
     },
     [],
   )
+
+  // Persist value to backend (placed after updateLocalNodeValue so dependency is defined)
+  const persistNodeValue = useCallback(
+    async (nodeId: string, newValue: string, dataType?: string) => {
+      const raw = rawNodeMap.get(nodeId)
+      if (!raw) return
+      const identifier = raw.identifier || raw.nodeId
+      setIsSaving(nodeId)
+      try {
+        const converted = convertValue(newValue, dataType)
+        const res = await fetch(`${apiBaseUrl}/api/aml/items/${encodeURIComponent(identifier)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: String(converted), clientId: 'web-ui' })
+        })
+        if (!res.ok) throw new Error(`Write failed (${res.status})`)
+        const updated = await res.json()
+        updateLocalNodeValue(nodeId, updated.value ?? updated.Value ?? String(converted))
+      } catch (e) {
+        console.error(e)
+        setError(e instanceof Error ? e.message : 'Failed to write value')
+      } finally {
+        setIsSaving(null)
+      }
+    },
+    [apiBaseUrl, rawNodeMap, updateLocalNodeValue],
+  )
+
+  const saveEdit = () => {
+    if (editingNodeId) {
+      const raw = rawNodeMap.get(editingNodeId)
+      const dt = raw?.dataType
+      const valueToSave = editValue
+      // Optimistic local update
+      updateLocalNodeValue(editingNodeId, valueToSave)
+      persistNodeValue(editingNodeId, valueToSave, dt)
+      setEditingNodeId(null)
+      setEditValue("")
+    }
+  }
+
+  const cancelEdit = () => {
+    setEditingNodeId(null)
+    setEditValue("")
+  }
 
   const convertValue = (value: string, dataType?: string) => {
     const normalized = dataType?.toLowerCase()
@@ -412,12 +508,12 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
                     <div className="flex items-center space-x-1">
                       <span
                         className={`text-xs font-mono px-2 py-1 rounded ${
-                          serverRunning ? "bg-green-100 text-green-800" : "bg-slate-100 text-slate-600"
+                          isSaving === node.nodeId ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'
                         }`}
                       >
-                        {formatValue(nodeValue)}
+                        {isSaving === node.nodeId ? 'Saving…' : formatValue(nodeValue)}
                       </span>
-                      {canWrite && serverRunning && (
+                      {canWrite && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
@@ -452,26 +548,32 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
 
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-3xl font-bold text-slate-900">OPC UA Address Space</h2>
         <div className="flex items-center space-x-4">
-          <div
-            className={`flex items-center space-x-2 px-3 py-2 rounded-lg ${
-              serverRunning ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-500"
-            }`}
-          >
+          <div className={`flex items-center space-x-2 px-3 py-2 rounded-lg ${rawNodes.length > 0 ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-500'}`}>
             <Activity className="w-4 h-4" />
-            <span className="text-sm font-medium">{serverRunning ? "Live Data" : "Offline"}</span>
+            <span className="text-sm font-medium">{rawNodes.length > 0 ? 'Parsed AML' : 'No Nodes'}</span>
+          </div>
+          <div className={`flex items-center space-x-2 px-3 py-2 rounded-lg text-xs ${
+              connectionStatus === 'connected' ? 'bg-emerald-100 text-emerald-700' :
+              connectionStatus === 'reconnecting' ? 'bg-yellow-100 text-yellow-700' :
+              connectionStatus === 'connecting' ? 'bg-blue-100 text-blue-700' :
+              'bg-red-100 text-red-700'
+            }`}>
+            <span>{connectionStatus}</span>
+            {lastUpdateTs && <span className="opacity-70">{lastUpdateTs.toLocaleTimeString()}</span>}
           </div>
           <button
             onClick={fetchNodes}
             disabled={isLoading}
             className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors text-white ${
-              isLoading ? "bg-blue-400 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700"
+              isLoading ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'
             }`}
           >
             <RefreshCw className="w-4 h-4" />
-            <span>{isLoading ? "Refreshing" : "Refresh"}</span>
+            <span>{isLoading ? 'Refreshing' : 'Refresh'}</span>
           </button>
         </div>
       </div>
@@ -490,23 +592,18 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
           </div>
         )}
 
-        {!serverRunning && (
-          <div className="text-center py-8 text-slate-500">
-            <Server className="w-12 h-12 mx-auto mb-4 text-slate-300" />
-            <p className="text-lg font-medium mb-2">OPC UA Server Not Running</p>
-            <p className="text-sm">Start the server to view the address space</p>
-          </div>
-        )}
-
-        {serverRunning && treeNodes.length === 0 && !isLoading && (
+        {treeNodes.length === 0 && !isLoading && (
           <div className="text-center py-8 text-slate-500">
             <Database className="w-12 h-12 mx-auto mb-4 text-slate-300" />
-            <p className="text-lg font-medium mb-2">No MTP Loaded</p>
-            <p className="text-sm">Upload an MTP file to populate the address space</p>
+            <p className="text-lg font-medium mb-2">No MTP Nodes Loaded</p>
+            <p className="text-sm">Upload an MTP (AML) file to populate the address space.</p>
+            {!serverRunning && (
+              <p className="text-xs mt-2 text-slate-400">Server not running, but nodes will still display once parsed.</p>
+            )}
           </div>
         )}
 
-        {serverRunning && treeNodes.length > 0 && (
+        {treeNodes.length > 0 && (
           <div className="space-y-1 max-h-96 overflow-y-auto">{treeNodes.map((node) => renderNode(node))}</div>
         )}
       </div>

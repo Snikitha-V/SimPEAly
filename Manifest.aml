@@ -75,9 +75,6 @@
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
               </Attribute>
-              <Attribute Name="Value">
-                <Value>50</Value>
-              </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="51ea8e05-17b2-4efd-a837-4da38e8afa2f" Name="R0002" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">
               <Attribute Name="Access" AttributeDataType="xs:byte">
@@ -91,9 +88,6 @@
               <Attribute Name="Namespace" AttributeDataType="xs:string">
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
-              </Attribute>
-              <Attribute Name="Value">
-                <Value>3</Value>
               </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="a6681693-232d-44fe-9daa-f96ab9301ba7" Name="R0003" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">
@@ -122,9 +116,6 @@
               <Attribute Name="Namespace" AttributeDataType="xs:string">
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
-              </Attribute>
-              <Attribute Name="Value">
-                <Value>2.4188496490427855</Value>
               </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="2a438455-ea94-4d3f-9b4e-dd4f963ed160" Name="R0005" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">
@@ -182,6 +173,9 @@
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
               </Attribute>
+              <Attribute Name="Value">
+                <Value>50</Value>
+              </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="60ab6b0a-8f5a-496f-bf0f-20a95bf456c0" Name="R0009" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">
               <Attribute Name="Access" AttributeDataType="xs:byte">
@@ -223,9 +217,6 @@
               <Attribute Name="Namespace" AttributeDataType="xs:string">
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
-              </Attribute>
-              <Attribute Name="Value">
-                <Value>12</Value>
               </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="0f3da78a-f559-428e-9d2f-709031c500a3" Name="R0012" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">
@@ -884,9 +875,6 @@
               <Attribute Name="Namespace" AttributeDataType="xs:string">
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
-              </Attribute>
-              <Attribute Name="Value">
-                <Value>52.2149</Value>
               </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="af03faf2-de85-4e07-8a72-10dd3dd7d9b2" Name="R0059" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">

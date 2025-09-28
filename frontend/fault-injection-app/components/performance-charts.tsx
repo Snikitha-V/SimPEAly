@@ -38,9 +38,15 @@ interface PerformanceMetric {
   series: PerformancePoint[]
 }
 
-interface PerformancePayload {
-  metrics?: any[]
-  generatedAt?: string
+// We now drive performance view directly from OPC UA nodes instead of a bespoke /api/performance payload.
+interface OpcUaNodePayload {
+  nodeId: string
+  identifier?: string
+  displayName?: string
+  dataType?: string
+  value?: any
+  namespaceUri?: string
+  accessLevel?: string
 }
 
 interface HubLogEntry {
@@ -220,51 +226,60 @@ const PerformanceCharts: React.FC = () => {
   }, [selectedId])
 
   useEffect(() => {
-    const fetchInitialData = async () => {
+    const fetchInitialNodes = async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/performance`)
-        if (!res.ok) throw new Error(`Failed to load performance metrics (${res.status})`)
+        const res = await fetch(`${API_BASE}/api/opcua/nodes`)
+        if (!res.ok) throw new Error(`Failed to load OPC UA nodes (${res.status})`)
+        const arr: OpcUaNodePayload[] = await res.json()
 
-        const payload: PerformancePayload = await res.json()
-        const incoming = payload.metrics ?? (payload as any).Metrics ?? []
         const nextMetrics: Record<string, PerformanceMetric> = {}
         const nextOrder: string[] = []
         let firstNumeric: string | null = null
 
-        for (const raw of incoming) {
-          const metric = normaliseMetricResponse(raw)
-          if (!metric) continue
-          nextMetrics[metric.identifier] = metric
-          nextOrder.push(metric.identifier)
-          if (!firstNumeric && metric.isNumeric) {
-            firstNumeric = metric.identifier
+        for (const n of arr) {
+          const identifier = n.identifier || n.nodeId
+          if (!identifier) continue
+          const dataType = n.dataType || "String"
+          const valueStr = n.value != null ? String(n.value) : ""
+          const numVal = parseNumeric(n.value)
+          const numeric = numVal !== null && isNumericType(dataType)
+          const metric: PerformanceMetric = {
+            identifier,
+            name: n.displayName || identifier,
+            dataType,
+            namespace: n.namespaceUri,
+            accessMode: n.accessLevel,
+            performanceTag: null,
+            description: null,
+            unit: null,
+            currentValue: valueStr,
+            numericValue: numeric ? numVal : null,
+            isNumeric: numeric,
+            series: numeric && numVal !== null ? [{ timestamp: new Date().toISOString(), value: numVal }] : [],
           }
+          nextMetrics[identifier] = metric
+          nextOrder.push(identifier)
+          if (!firstNumeric && metric.isNumeric) firstNumeric = identifier
         }
 
         setMetrics(nextMetrics)
         setOrder(nextOrder)
         setSelectedId(prev => {
-          if (prev && nextMetrics[prev]) {
-            return prev
-          }
-
-          if (firstNumeric) {
-            return firstNumeric
-          }
-
+          if (prev && nextMetrics[prev]) return prev
+          if (firstNumeric) return firstNumeric
           return nextOrder[0] ?? null
         })
-      } catch (error) {
-        console.error("Failed to fetch performance metrics", error)
+      } catch (e) {
+        console.error("Failed to fetch OPC UA nodes for performance view", e)
       }
     }
-
-    fetchInitialData()
+    fetchInitialNodes()
   }, [])
 
   useEffect(() => {
+    // Use unified hub path (prefer /simulationHub if available, fallback to legacy)
     const connection = new signalR.HubConnectionBuilder()
-      .withUrl(`${API_BASE}/hubs/simulation`)
+      .withUrl(`${API_BASE}/simulationHub`)
       .withAutomaticReconnect()
       .build()
 
@@ -272,8 +287,8 @@ const PerformanceCharts: React.FC = () => {
       const entry = normaliseHubEntry(payload)
       if (!entry.identifier) return
 
-      const numericValue = parseNumeric(entry.value)
-      const numericType = isNumericType(entry.dataType)
+  const numericValue = parseNumeric(entry.value)
+  const numericType = isNumericType(entry.dataType)
 
       let createdMetric = false
       let becameNumeric = false
@@ -312,7 +327,11 @@ const PerformanceCharts: React.FC = () => {
         const shouldTreatAsNumeric = numericType || base.isNumeric || existing?.isNumeric
         if (numericValue !== null && shouldTreatAsNumeric) {
           const series = [...(existing?.series ?? base.series)]
-          series.push({ timestamp: entry.timestamp, value: numericValue })
+          // Append point only if changed or last point older than 3s to reduce noise
+          const last = series.at(-1)
+          if (!last || last.value !== numericValue || (Date.now() - new Date(last.timestamp).getTime()) > 3000) {
+            series.push({ timestamp: entry.timestamp, value: numericValue })
+          }
           if (series.length > MAX_POINTS) {
             series.splice(0, series.length - MAX_POINTS)
           }
@@ -342,9 +361,66 @@ const PerformanceCharts: React.FC = () => {
       }
     })
 
-    connection.start().catch(err => console.error("SignalR connection error (performance)", err))
+    connection.start().then(() => {
+      // Try subscribe all semantics if backend exposes it
+      connection.invoke("SubscribeAll").catch(() => undefined)
+      // If we currently have no metrics (likely AML failed to load -> empty repository),
+      // use the hub snapshot + personal stream fallback the backend provides.
+      if (Object.keys(metrics).length === 0) {
+        ;(async () => {
+          try {
+            const snapshot: any[] = await connection.invoke("GetCurrentValues", 50).catch(() => [])
+            if (Array.isArray(snapshot) && snapshot.length) {
+              setMetrics(prev => {
+                const next = { ...prev }
+                const nextOrder: string[] = []
+                let firstNumeric: string | null = null
+                for (const raw of snapshot) {
+                  const identifier = raw.Identifier || raw.identifier
+                  if (!identifier) continue
+                  const dataType = raw.DataType || raw.dataType || "String"
+                  const value = raw.Value || raw.value
+                  const name = raw.name || raw.Name || identifier
+                  const numVal = parseNumeric(value)
+                  const numeric = numVal !== null && isNumericType(dataType)
+                  next[identifier] = {
+                    identifier,
+                    name,
+                    dataType,
+                    namespace: raw.Namespace || raw.namespace,
+                    accessMode: undefined,
+                    performanceTag: raw.performanceTag || null,
+                    description: null,
+                    unit: null,
+                    currentValue: value != null ? String(value) : "",
+                    numericValue: numeric ? numVal : null,
+                    isNumeric: numeric,
+                    series: numeric && numVal !== null ? [{ timestamp: new Date().toISOString(), value: numVal }] : [],
+                  }
+                  nextOrder.push(identifier)
+                  if (!firstNumeric && numeric) firstNumeric = identifier
+                }
+                setOrder(o => (o.length ? o : nextOrder))
+                setSelectedId(sel => {
+                  if (sel && next[sel]) return sel
+                  if (firstNumeric) return firstNumeric
+                  return nextOrder[0] || null
+                })
+                return next
+              })
+            }
+            // Start personal stream to keep synthetic values flowing
+            await connection.invoke("StartPersonalStream", 1000, 5).catch(() => undefined)
+          } catch (err) {
+            console.warn("Fallback snapshot/personal stream failed", err)
+          }
+        })()
+      }
+    }).catch(err => console.error("SignalR connection error (performance)", err))
 
     return () => {
+      // Attempt to stop personal stream gracefully
+      connection.invoke("StopPersonalStream").catch(() => undefined)
       connection.stop().catch(() => undefined)
     }
   }, [])

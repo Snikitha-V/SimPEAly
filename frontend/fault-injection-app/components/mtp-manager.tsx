@@ -36,6 +36,7 @@ const MTPManager: React.FC<MTPManagerProps> = ({ onMTPLoaded }) => {
   const [files, setFiles] = useState<MTPFile[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [activeFile, setActiveFile] = useState<string | null>(null);
+  const [liveNodeCount, setLiveNodeCount] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:5000").replace(/\/$/, "");
 
@@ -139,6 +140,25 @@ const MTPManager: React.FC<MTPManagerProps> = ({ onMTPLoaded }) => {
   const activeFileData = activeFile ? files.find((f: MTPFile) => f.id === activeFile) : undefined;
   const activeOpcUaItems = activeFileData?.opcUaItems ?? [];
 
+  // Live node count fetcher (reflects current repository, not just uploaded file snapshot)
+  React.useEffect(() => {
+    if (!activeFile) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await fetch(`${apiBaseUrl}/api/opcua/nodes`);
+        if (!res.ok) throw new Error('nodes fetch failed');
+        const arr = await res.json();
+        if (!cancelled) setLiveNodeCount(Array.isArray(arr) ? arr.length : 0);
+      } catch {
+        if (!cancelled) setLiveNodeCount(null);
+      }
+    };
+    load();
+    const interval = setInterval(load, 10000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, [activeFile, apiBaseUrl]);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -240,52 +260,41 @@ const MTPManager: React.FC<MTPManagerProps> = ({ onMTPLoaded }) => {
         </div>
       )}
 
-      {/* MTP File Details & OPC UA Items Table */}
+      {/* Active MTP summary (detailed OPC UA item table intentionally removed) */}
       {activeFile && activeOpcUaItems.length > 0 && (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
-          <h3 className="text-lg font-semibold text-slate-900 mb-4">Active MTP File Details</h3>
-          <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <h3 className="text-lg font-semibold text-slate-900 mb-4">Active MTP Summary</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
             <div>
-              <div className="text-sm text-slate-600">File Name:</div>
-              <div className="font-mono text-slate-900">{activeFileData?.name}</div>
-              <div className="text-sm text-slate-600 mt-2">File Size:</div>
+              <div className="text-slate-500">File Name</div>
+              <div className="font-mono text-slate-900 break-all">{activeFileData?.name}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">File Size</div>
               <div className="font-mono text-slate-900">{formatFileSize(activeFileData?.size ?? 0)}</div>
-              <div className="text-sm text-slate-600 mt-2">Upload Time:</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Uploaded</div>
               <div className="font-mono text-slate-900">{activeFileData?.uploadTime.toLocaleString()}</div>
-              <div className="text-sm text-slate-600 mt-2">Node Count:</div>
-              <div className="font-mono text-slate-900">{activeOpcUaItems.length}</div>
-              <div className="text-sm text-slate-600 mt-2">Namespaces:</div>
-              <div className="font-mono text-slate-900">{[...new Set(activeOpcUaItems.map((i) => i.Namespace))].join(", ")}</div>
-              <div className="text-sm text-slate-600 mt-2">Data Types:</div>
-              <div className="font-mono text-slate-900">{[...new Set(activeOpcUaItems.map((i) => i.DataType))].join(", ")}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Live Node Count</div>
+              <div className="font-mono text-slate-900">{liveNodeCount != null ? liveNodeCount : '—'}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Namespaces ({new Set(activeOpcUaItems.map(i=>i.Namespace)).size})</div>
+              <div className="font-mono text-slate-900 truncate" title={[...new Set(activeOpcUaItems.map(i=>i.Namespace))].join(', ')}>
+                {[...new Set(activeOpcUaItems.map(i=>i.Namespace))].slice(0,4).join(', ')}{[...new Set(activeOpcUaItems.map(i=>i.Namespace))].length>4?' …':''}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Data Types ({new Set(activeOpcUaItems.map(i=>i.DataType)).size})</div>
+              <div className="font-mono text-slate-900 truncate" title={[...new Set(activeOpcUaItems.map(i=>i.DataType))].join(', ')}>
+                {[...new Set(activeOpcUaItems.map(i=>i.DataType))].slice(0,4).join(', ')}{[...new Set(activeOpcUaItems.map(i=>i.DataType))].length>4?' …':''}
+              </div>
             </div>
           </div>
-          <h4 className="text-md font-semibold text-slate-900 mb-2">OPC UA Items</h4>
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200">
-              <thead>
-                <tr>
-                  {["Identifier", "Name", "Namespace", "DataType", "Value", "Access"].map((col) => (
-                    <th key={col} className="px-4 py-2 text-left text-xs font-medium text-slate-500 uppercase">
-                      {col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {activeOpcUaItems.map((item) => (
-                  <tr key={item.Identifier}>
-                    <td className="px-4 py-2 text-sm text-slate-900">{item.Identifier}</td>
-                    <td className="px-4 py-2 text-sm text-slate-900">{item.Name}</td>
-                    <td className="px-4 py-2 text-sm text-slate-900">{item.Namespace}</td>
-                    <td className="px-4 py-2 text-sm text-slate-900">{item.DataType}</td>
-                    <td className="px-4 py-2 text-sm text-slate-900">{String(item.Value)}</td>
-                    <td className="px-4 py-2 text-sm text-slate-900">{item.Access}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <p className="mt-6 text-xs text-slate-500">Detailed OPC UA item listing hidden in MTP Manager. View and edit live items in the OPC UA Address Space panel instead.</p>
         </div>
       )}
     </div>

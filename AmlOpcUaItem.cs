@@ -45,70 +45,30 @@ namespace SimPEAly
         /// </summary>
         public string DataType { get; set; } = "Double";
 
-        /// <summary>
-        /// Optional minimum value for simulation hints
-        /// </summary>
-        public double? MinValue { get; set; }
+    /// <summary>
+    /// Optional minimum value for simulation hints
+    /// </summary>
+    public double? MinValue { get; set; }
 
-        /// <summary>
-        /// Optional maximum value for simulation hints
-        /// </summary>
-        public double? MaxValue { get; set; }
+    /// <summary>
+    /// Optional maximum value for simulation hints
+    /// </summary>
+    public double? MaxValue { get; set; }
 
-        /// <summary>
-        /// Optional increment/step used for deterministic patterns
-        /// </summary>
-        public double? Step { get; set; }
+    /// <summary>
+    /// Optional increment/step used for deterministic patterns
+    /// </summary>
+    public double? Step { get; set; }
 
-        /// <summary>
-        /// Optional pattern hint (random|linear|sin|hold)
-        /// </summary>
-        public string? Pattern { get; set; }
+    /// <summary>
+    /// Optional pattern hint (random|linear|sin|hold)
+    /// </summary>
+    public string? Pattern { get; set; }
 
-        /// <summary>
-        /// Optional semantic hint to associate this item with performance metrics.
-        /// </summary>
-        public string? PerformanceTag { get; set; }
-
-        /// <summary>
-        /// Optional device identifier for MTP hierarchy grouping.
-        /// </summary>
-        public string? Device { get; set; }
-
-        /// <summary>
-        /// Optional module identifier for MTP hierarchy grouping.
-        /// </summary>
-        public string? Module { get; set; }
-
-        /// <summary>
-        /// Optional port identifier for MTP hierarchy grouping.
-        /// </summary>
-        public string? Port { get; set; }
-
-        /// <summary>
-        /// Optional semantic role of the signal within a module.
-        /// </summary>
-        public string? SignalRole { get; set; }
-
-        /// <summary>
-        /// Optional correlation group identifier for multi-signal simulations.
-        /// </summary>
-        public string? CorrelationGroup { get; set; }
-
-        /// <summary>
-        /// Optional numeric factor applied when correlating signals.
-        /// </summary>
-        public double? CorrelationFactor { get; set; }
-
-        /// <summary>
-        /// Optional identifier for the module state node associated with this signal.
-        /// </summary>
-        public string? StateNodeId { get; set; }
-
-        /// <summary>
-        /// Optional command group identifier, used to expose OPC UA methods.
-        /// </summary>
-        public string? CommandGroup { get; set; }
+    /// <summary>
+    /// Optional semantic hint to associate this item with performance metrics.
+    /// </summary>
+    public string? PerformanceTag { get; set; }
 
         /// <summary>
         /// Timestamp for last update or logging
@@ -142,14 +102,6 @@ namespace SimPEAly
                 Step = Step,
                 Pattern = Pattern,
                 PerformanceTag = PerformanceTag,
-                Device = Device,
-                Module = Module,
-                Port = Port,
-                SignalRole = SignalRole,
-                CorrelationGroup = CorrelationGroup,
-                CorrelationFactor = CorrelationFactor,
-                StateNodeId = StateNodeId,
-                CommandGroup = CommandGroup,
                 Timestamp = Timestamp
             };
         }

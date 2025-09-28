@@ -11,7 +11,6 @@ import {
   Search,
   X,
 } from "lucide-react"
-
 import { API_BASE } from "@/lib/utils"
 
 type AccessLevel = 0 | 1 | 2 | 3
@@ -116,14 +115,11 @@ const NodeEditor: React.FC = () => {
       setError(null)
       try {
         const res = await fetch(`${API_BASE}/api/aml/items`)
-        if (!res.ok) {
-          throw new Error(`Failed to load AML items (${res.status})`)
-        }
+        if (!res.ok) throw new Error(`Failed to load AML items (${res.status})`)
         const payload = await res.json()
-        if (!Array.isArray(payload)) {
-          throw new Error("Unexpected response shape from /api/aml/items")
-        }
-        const parsed = payload.map(mapApiResponse).filter((item) => item.identifier.length > 0)
+        const parsed = (Array.isArray(payload) ? payload : [])
+          .map(mapApiResponse)
+          .filter((item) => item.identifier.length > 0)
         parsed.sort((a, b) => a.name.localeCompare(b.name))
         setItems(parsed)
       } catch (err) {
@@ -197,28 +193,25 @@ const NodeEditor: React.FC = () => {
 
       setSaving((prev) => ({ ...prev, [item.identifier]: true }))
       try {
-        const res = await fetch(`${API_BASE}/api/aml/items/${encodeURIComponent(item.identifier)}`, {
+        const res = await fetch(`${API_BASE}/api/aml/items/${encodeURIComponent(item.identifier)}` , {
           method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ value: bufferValue, clientId: "web-ui" }),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value: bufferValue, clientId: "node-editor" }),
         })
 
         if (!res.ok) {
           let reason = `${res.status} ${res.statusText}`
           try {
-            const errorPayload = await res.json()
-            if (errorPayload?.error) {
-              reason = errorPayload.error
-            }
+            const errPayload = await res.json()
+            if (errPayload?.error) reason = errPayload.error
           } catch {
             // ignore json parse errors
           }
           throw new Error(`Failed to update ${item.name}: ${reason}`)
         }
 
-        const updated = mapApiResponse(await res.json())
+        const updatedNode = await res.json()
+        const updated = mapApiResponse(updatedNode)
         setItems((prev) => prev.map((entry) => (entry.identifier === updated.identifier ? updated : entry)))
         cancelEditing(item.identifier)
         setFeedback({ type: "success", message: `${updated.name} updated successfully.` })

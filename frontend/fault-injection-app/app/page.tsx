@@ -52,20 +52,21 @@ const toOptionalString = (value: unknown): string | null => {
 const normaliseAnalytics = (raw: any): SystemAnalytics => ({
   startedAt: toOptionalString(raw?.startedAt ?? raw?.StartedAt),
   uptimeSeconds: toNumber(raw?.uptimeSeconds ?? raw?.UptimeSeconds),
-  activeConnections: toNumber(raw?.activeConnections ?? raw?.ActiveConnections),
-  totalConnections: toNumber(raw?.totalConnections ?? raw?.TotalConnections),
-  totalDataPoints: toNumber(raw?.totalDataPoints ?? raw?.TotalDataPoints),
-  totalWrites: toNumber(raw?.totalWrites ?? raw?.TotalWrites),
-  totalUploads: toNumber(raw?.totalUploads ?? raw?.TotalUploads),
-  totalLogEntries: toNumber(raw?.totalLogEntries ?? raw?.TotalLogEntries),
+  serverStatus: toOptionalString(raw?.serverStatus ?? raw?.ServerStatus) ?? "stopped",
+  mtpLoaded: typeof raw?.mtpLoaded === "boolean" ? raw.mtpLoaded : Boolean(raw?.MtpLoaded),
   totalErrors: toNumber(raw?.totalErrors ?? raw?.TotalErrors),
+  // Optional legacy counters (may be undefined if backend trimmed them)
+  activeConnections: raw?.activeConnections != null ? toNumber(raw.activeConnections) : undefined,
+  totalConnections: raw?.totalConnections != null ? toNumber(raw.totalConnections) : undefined,
+  totalDataPoints: raw?.totalDataPoints != null ? toNumber(raw.totalDataPoints) : undefined,
+  totalWrites: raw?.totalWrites != null ? toNumber(raw.totalWrites) : undefined,
+  totalUploads: raw?.totalUploads != null ? toNumber(raw.totalUploads) : undefined,
+  totalLogEntries: raw?.totalLogEntries != null ? toNumber(raw.totalLogEntries) : undefined,
   lastDataPointAt: toOptionalString(raw?.lastDataPointAt ?? raw?.LastDataPointAt),
   lastManualWriteAt: toOptionalString(raw?.lastManualWriteAt ?? raw?.LastManualWriteAt),
   lastUploadAt: toOptionalString(raw?.lastUploadAt ?? raw?.LastUploadAt),
-  totalNodes: toNumber(raw?.totalNodes ?? raw?.TotalNodes),
-  writableNodes: toNumber(raw?.writableNodes ?? raw?.WritableNodes),
-  mtpLoaded: typeof raw?.mtpLoaded === "boolean" ? raw.mtpLoaded : Boolean(raw?.MtpLoaded),
-  serverStatus: toOptionalString(raw?.serverStatus ?? raw?.ServerStatus) ?? "stopped",
+  totalNodes: raw?.totalNodes != null ? toNumber(raw.totalNodes) : undefined,
+  writableNodes: raw?.writableNodes != null ? toNumber(raw.writableNodes) : undefined,
 })
 
 export default function Page() {
@@ -115,7 +116,8 @@ export default function Page() {
 
       const snapshot = normaliseAnalytics(await res.json())
       const status = mapServerStatus(snapshot.serverStatus)
-      const effectiveConnections = status === "running" ? Math.max(snapshot.activeConnections, 1) : snapshot.activeConnections
+  const rawConnections = snapshot.activeConnections ?? 0
+  const effectiveConnections = status === "running" ? Math.max(rawConnections, 1) : rawConnections
 
       setAnalytics(snapshot)
 
@@ -123,7 +125,7 @@ export default function Page() {
         ...prev,
         lastUpdate: new Date(),
         opcuaServer: status,
-        connectedClients: effectiveConnections,
+  connectedClients: effectiveConnections,
         mtpLoaded: snapshot.mtpLoaded,
       }))
 

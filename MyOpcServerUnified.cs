@@ -87,8 +87,30 @@ namespace SimPEAly
                     Console.WriteLine($"✅ OPC UA Server started on port {_port}");
                     Console.WriteLine($"✅ {_items.Count} AML items loaded");
 
+                    // List configured endpoints
+                    Console.WriteLine("🌐 OPC UA endpoints (configured):");
                     foreach (var address in config.ServerConfiguration.BaseAddresses)
-                        Console.WriteLine($"🌐 Endpoint: {address}");
+                        Console.WriteLine($" - {address}");
+
+                    // Provide shareable LAN links
+                    var lanIps = GetLocalIPv4Addresses();
+                    if (lanIps.Count > 0)
+                    {
+                        Console.WriteLine("🔗 Share these with others on your network:");
+                        foreach (var ip in lanIps)
+                            Console.WriteLine($" - opc.tcp://{ip}:{_port}/SimPEAly/");
+                    }
+                    else
+                    {
+                        // Fallback to hostname if no explicit LAN IPs were detected
+                        try
+                        {
+                            var host = Dns.GetHostName();
+                            Console.WriteLine("🔗 Shareable endpoint:");
+                            Console.WriteLine($" - opc.tcp://{host}:{_port}/SimPEAly/");
+                        }
+                        catch { /* ignore */ }
+                    }
 
                     return;
                 }
@@ -134,14 +156,9 @@ namespace SimPEAly
 
             var baseAddresses = new Opc.Ua.StringCollection
             {
-                $"opc.tcp://0.0.0.0:{port}/SimPEAly/"
+                // Use a single stable endpoint; the stack will open IPv4/IPv6 listeners.
+                $"opc.tcp://localhost:{port}/SimPEAly/"
             };
-
-            try
-            {
-                baseAddresses.Add($"opc.tcp://{Dns.GetHostName()}:{port}/MTP/");
-            }
-            catch { }
 
             var config = new ApplicationConfiguration
             {
@@ -198,6 +215,33 @@ namespace SimPEAly
             config.Validate(ApplicationType.Server).GetAwaiter().GetResult();
             config.TraceConfiguration.ApplySettings();
             return config;
+        }
+
+        private static System.Collections.Generic.List<string> GetLocalIPv4Addresses()
+        {
+            var results = new System.Collections.Generic.List<string>();
+            try
+            {
+                var host = Dns.GetHostEntry(Dns.GetHostName());
+                foreach (var ip in host.AddressList)
+                {
+                    if (ip.AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        var addr = ip.ToString();
+                        // Exclude loopback and link-local
+                        if (addr != "127.0.0.1" && !addr.StartsWith("169.254."))
+                        {
+                            results.Add(addr);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // ignore network discovery issues
+            }
+
+            return results;
         }
 
         private static bool CanBindToPort(int port, out string reason)

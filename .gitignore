@@ -1,0 +1,28 @@
+# .NET build output
+bin/
+obj/
+.vs/
+Logs/
+
+# Databases and local state
+*.db
+*.db-shm
+*.db-wal
+
+# Certificates and private keys (do NOT commit secrets)
+Certificates/private/
+Certificates/certs/
+OPC Foundation/CertificateStores/
+RejectedCertificates/
+
+# Node/Next.js
+frontend/fault-injection-app/node_modules/
+frontend/fault-injection-app/.next/
+frontend/fault-injection-app/.turbo/
+frontend/fault-injection-app/.vercel/
+frontend/fault-injection-app/.pnpm-store/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo

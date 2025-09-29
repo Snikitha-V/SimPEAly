@@ -89,6 +89,9 @@
                 <Description>OPC UA Namespace</Description>
                 <Value>urn:Honeywell:UA:UOC</Value>
               </Attribute>
+              <Attribute Name="Value">
+                <Value>4.05322861997401</Value>
+              </Attribute>
             </ExternalInterface>
             <ExternalInterface ID="a6681693-232d-44fe-9daa-f96ab9301ba7" Name="R0003" RefBaseClassPath="MTPCommunicationICLib/DataItem/OPCUAItem">
               <Attribute Name="Access" AttributeDataType="xs:byte">

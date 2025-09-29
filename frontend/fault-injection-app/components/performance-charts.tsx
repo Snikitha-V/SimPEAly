@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import * as signalR from "@microsoft/signalr"
+import { getSimulationHub, ensureSimulationHubStarted } from "@/lib/signalr"
 import { TrendingUp, TrendingDown, Activity, BarChart3 } from "lucide-react"
 import {
   Chart as ChartJS,
@@ -277,11 +277,7 @@ const PerformanceCharts: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    // Use unified hub path (prefer /simulationHub if available, fallback to legacy)
-    const connection = new signalR.HubConnectionBuilder()
-      .withUrl(`${API_BASE}/simulationHub`)
-      .withAutomaticReconnect()
-      .build()
+    const connection = getSimulationHub()
 
     connection.on("ReceiveUpdate", payload => {
       const entry = normaliseHubEntry(payload)
@@ -361,7 +357,7 @@ const PerformanceCharts: React.FC = () => {
       }
     })
 
-    connection.start().then(() => {
+  ensureSimulationHubStarted().then(() => {
       // Try subscribe all semantics if backend exposes it
       connection.invoke("SubscribeAll").catch(() => undefined)
       // If we currently have no metrics (likely AML failed to load -> empty repository),
@@ -421,7 +417,6 @@ const PerformanceCharts: React.FC = () => {
     return () => {
       // Attempt to stop personal stream gracefully
       connection.invoke("StopPersonalStream").catch(() => undefined)
-      connection.stop().catch(() => undefined)
     }
   }, [])
 

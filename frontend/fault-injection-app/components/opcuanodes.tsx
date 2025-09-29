@@ -2,7 +2,8 @@
 
 import type React from "react"
 import { useState, useEffect, useCallback, useMemo } from "react"
-import { HubConnectionBuilder, HubConnection, LogLevel } from "@microsoft/signalr"
+import { HubConnection } from "@microsoft/signalr"
+import { getSimulationHub, ensureSimulationHubStarted } from "@/lib/signalr"
 import {
   ChevronRight,
   ChevronDown,
@@ -237,11 +238,7 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
     const establishConnection = async () => {
       try {
         setConnectionStatus("connecting")
-        const hub = new HubConnectionBuilder()
-          .withUrl(`${apiBaseUrl}/simulationHub`)
-          .withAutomaticReconnect()
-          .configureLogging(LogLevel.Warning)
-          .build()
+        const hub = getSimulationHub()
 
         hub.onreconnecting(() => setConnectionStatus("reconnecting"))
         hub.onreconnected(() => setConnectionStatus("connected"))
@@ -275,7 +272,7 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
           setLastUpdateTs(new Date())
         })
 
-        await hub.start()
+  await ensureSimulationHubStarted()
         if (!active) return
         setConnection(hub)
         setConnectionStatus("connected")
@@ -297,9 +294,7 @@ const OPCUANodes: React.FC<OPCUANodesProps> = ({ serverRunning }) => {
     return () => {
       active = false
       if (pollInterval) clearInterval(pollInterval)
-      if (connection) {
-        connection.stop().catch(() => {})
-      }
+      // do not stop shared connection here
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchNodes, apiBaseUrl])

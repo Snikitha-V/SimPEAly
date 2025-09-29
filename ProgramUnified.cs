@@ -139,7 +139,7 @@ namespace SimPEAly
         private static void ConfigureEndpoints(WebApplication app)
         {
             app.MapHub<SimulationHub>("/simulationHub");
-            app.MapHub<SimulationHub>("/hubs/simulation");
+            // Removed duplicate mapping to avoid double connections
 
             app.MapPost("/api/mtp/upload", async context =>
             {

@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useEffect, useMemo } from "react"
-import * as signalR from "@microsoft/signalr"
+import { getSimulationHub, ensureSimulationHubStarted } from "@/lib/signalr"
 import { API_BASE } from "@/lib/utils"
 import { Database, Search, Download, Filter, Calendar, Clock, Activity, AlertCircle, ChevronUp, ChevronDown, ArrowUpDown } from "lucide-react"
 
@@ -107,20 +107,17 @@ const DataLogger: React.FC = () => {
     fetchLogs()
   }, [])
 
-  // Setup SignalR connection
+  // Setup SignalR connection (shared singleton)
   useEffect(() => {
-    const connection = new signalR.HubConnectionBuilder()
-      .withUrl(`${API_BASE}/hubs/simulation`)
-      .withAutomaticReconnect()
-      .build()
+    const connection = getSimulationHub()
 
     connection.on("ReceiveUpdate", (row: any) => {
       const log = normaliseLogEntry(row)
       setLogs(prev => [log, ...prev].slice(0, 1000)) // keep max 1000
     })
 
-    connection.start().catch(console.error)
-    return () => { connection.stop() }
+    ensureSimulationHubStarted().catch(console.error)
+    return () => { /* keep shared connection alive */ }
   }, [])
 
   // Filtered logs

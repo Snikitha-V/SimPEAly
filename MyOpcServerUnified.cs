@@ -156,8 +156,8 @@ namespace SimPEAly
 
             var baseAddresses = new Opc.Ua.StringCollection
             {
-                // Use a single stable endpoint; the stack will open IPv4/IPv6 listeners.
-                $"opc.tcp://localhost:{port}/SimPEAly/"
+                // Force IPv4 loopback to avoid IPv6-only listener issues on some macOS setups.
+                $"opc.tcp://127.0.0.1:{port}/SimPEAly/"
             };
 
             var config = new ApplicationConfiguration
@@ -274,8 +274,8 @@ namespace SimPEAly
                 }
                 catch (SocketException ex)
                 {
-                    reason = ex.Message;
-                    return false;
+                    // IPv4 succeeded; IPv6 failed. Warn but allow startup.
+                    Console.WriteLine($"⚠️ IPv6 bind on port {port} failed: {ex.Message}. Continuing with IPv4.");
                 }
                 finally
                 {

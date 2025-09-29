@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using Microsoft.Data.Sqlite;
 using System.Collections.Generic;
+using System;
 
 namespace SimPEAly
 {
@@ -19,10 +20,26 @@ namespace SimPEAly
         private readonly List<OpcUaLogEntry> _memLogs = new();
         private readonly Dictionary<string, AmlOpcUaItem> _memLatest = new(StringComparer.OrdinalIgnoreCase);
 
+        // Retention and throttling controls
+        private readonly int _purgeEvery;
+        private int _insertCount = 0;
+        private readonly int? _maxRows;
+        private readonly int? _retentionDays;
+        private readonly TimeSpan _attrWriteInterval;
+        private readonly Dictionary<string, DateTime> _lastAttrWrite = new(StringComparer.OrdinalIgnoreCase);
+
         public SqliteLogger(string dbFileName = "opc_history.db")
         {
             var baseDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
             _dbPath = Path.Combine(baseDir, dbFileName);
+
+            // Read optional environment variables for retention and throttling
+            _purgeEvery = ParseIntEnv("LOG_PURGE_EVERY", 1000, min: 10);
+            _maxRows = ParseNullableIntEnv("LOG_MAX_ROWS"); // e.g., 1000000
+            _retentionDays = ParseNullableIntEnv("LOG_RETENTION_DAYS"); // e.g., 7
+            var attrIntervalMinutes = ParseIntEnv("ATTRIBUTES_WRITE_INTERVAL_MINUTES", 60, min: 1);
+            _attrWriteInterval = TimeSpan.FromMinutes(attrIntervalMinutes);
+
             InitializeDatabase();
         }
 
@@ -63,6 +80,15 @@ namespace SimPEAly
                 );";
             createAttributesCmd.ExecuteNonQuery();
 
+            // Ensure we can upsert attributes by (NodeIdentifier, AttributeName)
+            using (var createAttrIdxCmd = conn.CreateCommand())
+            {
+                createAttrIdxCmd.CommandText = @"
+                    CREATE UNIQUE INDEX IF NOT EXISTS UX_OpcUaAttributes_NodeAttr
+                    ON OpcUaAttributes (NodeIdentifier, AttributeName);";
+                createAttrIdxCmd.ExecuteNonQuery();
+            }
+
             using var createLogTableCmd = conn.CreateCommand();
             createLogTableCmd.CommandText = @"
                 CREATE TABLE IF NOT EXISTS OpcUaLogEntries (
@@ -85,6 +111,14 @@ namespace SimPEAly
                 CREATE INDEX IF NOT EXISTS IX_OpcUaLogEntries_Timestamp
                 ON OpcUaLogEntries (Timestamp DESC);";
                 createIndexCmd.ExecuteNonQuery();
+
+            using (var createIdx2 = conn.CreateCommand())
+            {
+                createIdx2.CommandText = @"
+                    CREATE INDEX IF NOT EXISTS IX_OpcUaLogEntries_Identifier_Timestamp
+                    ON OpcUaLogEntries (Identifier, Timestamp DESC);";
+                createIdx2.ExecuteNonQuery();
+            }
             }
             catch (SqliteException se) when (IsCorruption(se))
             {
@@ -245,24 +279,40 @@ namespace SimPEAly
 
                 if (metadata != null)
                 {
-                    using var attrCmd = conn.CreateCommand();
-                    attrCmd.Transaction = tx;
-                    foreach (var prop in metadata.GetType().GetProperties())
+                    // Throttle attribute logging per node to avoid explosive growth
+                    var now = entry.Timestamp == default ? DateTime.UtcNow : entry.Timestamp.ToUniversalTime();
+                    if (!_lastAttrWrite.TryGetValue(metadata.Identifier ?? string.Empty, out var last) || (now - last) >= _attrWriteInterval)
                     {
-                        attrCmd.Parameters.Clear();
-                        attrCmd.CommandText = @"
-                            INSERT INTO OpcUaAttributes (NodeIdentifier, AttributeName, AttributeValue, Timestamp)
-                            VALUES ($id, $attr, $val, $ts);";
-                        attrCmd.Parameters.AddWithValue("$id", metadata.Identifier);
-                        attrCmd.Parameters.AddWithValue("$attr", prop.Name);
-                        var val = prop.GetValue(metadata);
-                        attrCmd.Parameters.AddWithValue("$val", val?.ToString() ?? string.Empty);
-                        attrCmd.Parameters.AddWithValue("$ts", entry.Timestamp);
-                        attrCmd.ExecuteNonQuery();
+                        using var attrCmd = conn.CreateCommand();
+                        attrCmd.Transaction = tx;
+                        foreach (var prop in metadata.GetType().GetProperties())
+                        {
+                            attrCmd.Parameters.Clear();
+                            attrCmd.CommandText = @"
+                                INSERT INTO OpcUaAttributes (NodeIdentifier, AttributeName, AttributeValue, Timestamp)
+                                VALUES ($id, $attr, $val, $ts)
+                                ON CONFLICT(NodeIdentifier, AttributeName) DO UPDATE SET
+                                    AttributeValue = excluded.AttributeValue,
+                                    Timestamp = excluded.Timestamp;";
+                            attrCmd.Parameters.AddWithValue("$id", metadata.Identifier);
+                            attrCmd.Parameters.AddWithValue("$attr", prop.Name);
+                            var val = prop.GetValue(metadata);
+                            attrCmd.Parameters.AddWithValue("$val", val?.ToString() ?? string.Empty);
+                            attrCmd.Parameters.AddWithValue("$ts", now);
+                            attrCmd.ExecuteNonQuery();
+                        }
+                        _lastAttrWrite[metadata.Identifier ?? string.Empty] = now;
                     }
                 }
 
                 tx.Commit();
+
+                // Periodically purge old data to control DB size
+                _insertCount++;
+                if (_insertCount % _purgeEvery == 0)
+                {
+                    TryPurge(conn);
+                }
             }
             catch (SqliteException se) when (IsCorruption(se))
             {
@@ -291,6 +341,76 @@ namespace SimPEAly
             {
                 Console.WriteLine($"⚠️ Logger error: {se.Message}");
             }
+        }
+
+        private void TryPurge(SqliteConnection conn)
+        {
+            try
+            {
+                using var cmd = conn.CreateCommand();
+                // Time-based retention
+                if (_retentionDays.HasValue && _retentionDays.Value > 0)
+                {
+                    cmd.CommandText = @"DELETE FROM OpcUaLogEntries WHERE Timestamp < datetime('now', $offset);";
+                    cmd.Parameters.AddWithValue("$offset", $"-{_retentionDays.Value} days");
+                    cmd.ExecuteNonQuery();
+                    cmd.Parameters.Clear();
+                }
+
+                // Row count cap
+                if (_maxRows.HasValue && _maxRows.Value > 0)
+                {
+                    // Count rows
+                    cmd.CommandText = "SELECT COUNT(*) FROM OpcUaLogEntries;";
+                    var count = Convert.ToInt64(cmd.ExecuteScalar() ?? 0L);
+                    if (count > _maxRows.Value)
+                    {
+                        // Keep the newest N rows by Timestamp, delete the rest
+                        cmd.CommandText = @"
+                            DELETE FROM OpcUaLogEntries
+                            WHERE Id IN (
+                                SELECT Id FROM OpcUaLogEntries
+                                ORDER BY Timestamp DESC
+                                LIMIT -1 OFFSET $keep
+                            );";
+                        cmd.Parameters.AddWithValue("$keep", _maxRows.Value);
+                        cmd.ExecuteNonQuery();
+                        cmd.Parameters.Clear();
+                    }
+                }
+
+                // Optional VACUUM to reclaim disk space if requested
+                var vacuum = Environment.GetEnvironmentVariable("LOG_RUN_VACUUM");
+                if (!string.IsNullOrEmpty(vacuum) && (vacuum.Equals("1") || vacuum.Equals("true", StringComparison.OrdinalIgnoreCase)))
+                {
+                    using var vac = conn.CreateCommand();
+                    vac.CommandText = "VACUUM;";
+                    vac.ExecuteNonQuery();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"⚠️ Purge skipped due to error: {ex.Message}");
+            }
+        }
+
+        private static int ParseIntEnv(string name, int @default, int? min = null, int? max = null)
+        {
+            var s = Environment.GetEnvironmentVariable(name);
+            if (int.TryParse(s, out var v))
+            {
+                if (min.HasValue && v < min.Value) v = min.Value;
+                if (max.HasValue && v > max.Value) v = max.Value;
+                return v;
+            }
+            return @default;
+        }
+
+        private static int? ParseNullableIntEnv(string name)
+        {
+            var s = Environment.GetEnvironmentVariable(name);
+            if (int.TryParse(s, out var v)) return v;
+            return null;
         }
 
         /// <summary>
